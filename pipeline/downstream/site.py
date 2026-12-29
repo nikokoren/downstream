@@ -219,7 +219,13 @@ def _wire_name(name):
 
 def pair_packet(first, second):
     """Both original cards and model geometry, one UI block, without unused build fields. `first`
-    is today's town, `second` its companion."""
+    is today's town, `second` its companion. Smaller views show `primary`: today's town, or the
+    longer of the two when today's town is a short one (D26)."""
+    from downstream import companions
+
+    featured = first
+    if not companions.long_path(first) and second["total_km"] > first["total_km"]:
+        featured = second
     routes = []
     for raw in (first, second):
         town = _display(raw)
@@ -232,10 +238,10 @@ def pair_packet(first, second):
             for c in town.get("changes", [])
         ]
         routes.append(route)
-    # Smaller views show `primary` (today's town) alone; Full shows both, west to east.
+    # Smaller views show `primary` alone; Full shows both, west to east.
     return {
         "ui": UI,
-        "primary": routes[0]["town"]["geonameid"],
+        "primary": featured["town"]["geonameid"],
         "routes": order_west_to_east(routes),
     }
 
@@ -315,9 +321,13 @@ def companion_table(files, cache):
     return companions.choose(packets, fits), packets
 
 
+def _town_id(path, cache):
+    return str(_town(path, cache)["town"]["geonameid"])
+
+
 def _write_pair_folder(name, order, cache, table, packets, site=SITE):
-    """<folder>/p/<n>.json: slot n's town from the normal rotation (t/<n>.json) with its
-    companion, or alone when it has none. Same slot count and numbering as t/."""
+    """<folder>/p/<n>.json: a town with its companion, or alone when it has none. Same slot count
+    as t/, but its own town list: it also holds short towns that have a companion (D26)."""
     out = site / name / "p"
     out.mkdir(parents=True)
     kinds = Counter()
@@ -385,11 +395,20 @@ def build() -> dict[str, int]:
     staging = Path(tempfile.mkdtemp(prefix="site-build-", dir=SITE.parent))
     try:
         cache: dict[Path, dict] = {}
-        for name, order in lists.items():
-            _write_folder(name, order, cache, staging)
         table, packets = companion_table([f for c in published for f in files[c]], cache)
+        from downstream import companions
+
+        singles, pairs = {}, {}
         for name, order in lists.items():
-            _write_pair_folder(name, order, cache, table, packets, staging)
+            # D26: alone only long paths; comparisons also take short towns that have a companion.
+            singles[name] = [f for f in order if companions.long_path(_town(f, cache))]
+            pairs[name] = [
+                f
+                for f in order
+                if companions.long_path(_town(f, cache)) or _town_id(f, cache) in table
+            ]
+            _write_folder(name, singles[name], cache, staging)
+            _write_pair_folder(name, pairs[name], cache, table, packets, staging)
         _write_companions_csv(table, packets, staging)
         write_previews(staging, write_recipe=False)
         (staging / "NOTICE.md").write_text(NOTICE, encoding="utf-8")
@@ -420,10 +439,12 @@ def build() -> dict[str, int]:
     write_previews(SITE)
     RECIPE.mkdir(exist_ok=True)
     (RECIPE / "polling_url.liquid").write_text(polling_url(published), encoding="utf-8")
-    return {name: len(order) for name, order in lists.items()}
+    return {name: (len(singles[name]), len(pairs[name])) for name in lists}
 
 
 if __name__ == "__main__":
     argparse.ArgumentParser(description=__doc__).parse_args()
     counts = build()
-    print(f"{counts} towns per folder -> {SITE}; polling URL -> {RECIPE / 'polling_url.liquid'}")
+    print(
+        f"{counts} (single, comparison) towns per folder -> {SITE}; polling URL -> {RECIPE / 'polling_url.liquid'}"
+    )

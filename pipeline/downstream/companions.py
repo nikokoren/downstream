@@ -13,7 +13,10 @@ order (measured on the 8,350 published towns, 2026-11-20: 99.0 % of towns get on
    source basin, `pair_validation.checked_for_pairs`) and differ in source basin and outlet: a
    small start error could flip which sea it is. Further apart the normal rotation checks suffice.
 
-No companion: the slot shows today's town alone.
+5. both paths at least MIN_PATH_KM, or (D26) a short pair worth showing: different seas, towns at
+   most SHORT_GAP_KM apart and both paths at least SHORT_MIN_KM.
+
+No companion: a long town shows alone; a short town is left out of the rotation (D26).
 """
 
 import bisect
@@ -27,6 +30,10 @@ MAX_KM = 450.0
 MOUTH_KM = 150.0
 MIN_GAP_PX = 24.0  # aims at 20 px on screen: margin for tall cards (replay, 2026-11-20)
 CLOSE_KM = 80.0
+# D26 (author 2026-12-29): a short path on its own is no surprise, two neighbours splitting is.
+MIN_PATH_KM = 100.0
+SHORT_MIN_KM = 10.0
+SHORT_GAP_KM = 40.0
 # The map area left above Full's two cards on the OG (800 × 480 landscape, 480 × 800 portrait), in
 # CSS px after the fit padding, as measured in check-map-labels.mjs over 400 live comparisons
 # (2026-11-20): landscape 700 × 211–238, portrait 380 × 430–504. The low end, so tall cards pass too.
@@ -48,6 +55,19 @@ def _merc_y(lat):
     return math.degrees(math.log(math.tan(math.pi / 4 + math.radians(lat) / 2)))
 
 
+def long_path(packet):
+    """Long enough to be shown on its own (D26)."""
+    return packet["total_km"] >= MIN_PATH_KM
+
+
+def worth_showing(primary, kind, km, other):
+    """Rule 5."""
+    shortest = min(primary["path_km"], other["path_km"])
+    if shortest >= MIN_PATH_KM:
+        return True
+    return kind == "other_sea" and km <= SHORT_GAP_KM and shortest >= SHORT_MIN_KM
+
+
 def town(packet):
     """What the choice needs from a rotation town file."""
     from downstream.site import decode_polyline
@@ -65,6 +85,7 @@ def town(packet):
         "mouth": {"lon": points[-1][0], "lat": points[-1][1]},
         "points": [(x, _merc_y(y)) for x, y in points],
         "checked": checked_for_pairs(packet),
+        "path_km": packet["total_km"],
         "basin": checks.get("basin_id"),
         "outlet": checks.get("outlet_reach"),
     }
@@ -101,6 +122,8 @@ def candidates(primary, towns_by_lat, lats):
         if o["group"] == primary["group"] and _km(primary["mouth"], o["mouth"]) >= MOUTH_KM
     ]
     for kind, km, other_town in itertools.chain(other, mouths):
+        if not worth_showing(primary, kind, km, other_town):
+            continue
         if km < CLOSE_KM and not (
             primary["checked"]
             and other_town["checked"]
